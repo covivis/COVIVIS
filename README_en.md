@@ -12,6 +12,10 @@
 
 It includes onset back-projection, linear regression, and shedding profile models.
 
+## Previous versions
+
+The [Version 1 (October 6, 2025)](./COVIVIS_R_functions_v1_20251006/) folder contains the original R script and a README with usage instructions.
+
 ## Requirements
 
 Install and load the following R packages.
