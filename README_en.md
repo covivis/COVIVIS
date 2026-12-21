@@ -1,6 +1,6 @@
 [![MIT License](https://custom-icon-badges.herokuapp.com/badge/license-MIT-8BB80A.svg?logo=law&logoColor=white)](LICENSE)
 [![R](https://custom-icon-badges.herokuapp.com/badge/R-198CE7.svg?logo=R&logoColor=white)]()
-[![COVIVIS](https://img.shields.io/badge/COVIVIS-v2.0-CCCCCC?link=https%3A%2F%2Fcovivis.soken.ac.jp%2F)](https://covivis.soken.ac.jp/)
+[![COVIVIS](https://img.shields.io/badge/COVIVIS-v2.0.0-CCCCCC?link=https%3A%2F%2Fcovivis.soken.ac.jp%2F)](https://covivis.soken.ac.jp/)
 
 # COVIVIS: Functions for Epidemiological and Wastewater Data Analysis
 
@@ -8,46 +8,91 @@
   <img src="COVIVIS_logo.png" alt="COVIVIS logo" width="640">
 </p>
 
-`EpiPredFunctions20260819.R` is a collection of R functions for estimating disease onset, relating epidemiological data to wastewater virus concentrations, and evaluating prediction accuracy.
+[日本語](README.md) · [Basic example](#basic-example)
 
-It includes onset back-projection, linear regression, and shedding profile models.
+[Version 2 · COVIVIS_R_Functions_20261202.R](COVIVIS_R_functions_v2_20261210/COVIVIS_R_Functions_20261202.R) provides R functions for reconstructing onset dates from reports, fitting linear regressions, and using a shedding profile model (SPM) to predict wastewater viral concentrations or estimate infection counts from those concentrations.
 
 ## Previous versions
 
-The [Version 1 (October 6, 2025)](./COVIVIS_R_functions_v1_20251006/) folder contains the original R script and a README with usage instructions.
+[Version 1 (October 6, 2025)](./COVIVIS_R_functions_v1_20251006/) includes the earlier R script and an [English README](./COVIVIS_R_functions_v1_20251006/README_en.md).
 
 ## Requirements
 
-Install and load the following R packages.
+Set your working directory to the repository root containing this README. Install any missing packages before the first run.
 
 ```r
-install.packages(c("dplyr", "magrittr", "nleqslv", "nloptr", "nnls"))
-
+# install.packages(c("dplyr", "magrittr", "nleqslv", "nloptr"))
 library(dplyr)
 library(magrittr)
 library(nleqslv)
 library(nloptr)
-library(nnls)
+source("COVIVIS_R_functions_v2_20261210/COVIVIS_R_Functions_20261202.R")
 ```
 
-Load the functions in an R console or script.
+Onset reconstruction requires `nleqslv`. The daily report function `generate_onset()` also uses `dplyr` and `magrittr`. Inverse estimation with the SPM requires `nloptr`.
 
-```r
-source("EpiPredFunctions20260819.R")
-```
+## Data format
 
-## Data Format
+Use a two-column `data.frame` sorted by date, with one row per date. Name the first column `date` (class `Date`) and supply numeric values on the original scale in the second column.
 
-Most functions expect a `data.frame` with dates in the first column and numeric values in the second. Some functions rename columns internally, so place the date column first and the value column second.
+| Argument | Second column | Date |
+| --- | --- | --- |
+| `reporteddata` | Nonnegative integer case count | Report date |
+| `sentineldata` | Weekly reports per sentinel site (decimals allowed) | Week ending date |
+| `epidemicdata` | Nonnegative infection or onset count | Calendar date or week ending date |
+| `sewagedata` | Positive viral concentration (column name `virus`) | Sampling date |
+| `xdata`, `ydata` | Positive values for regression | Dates common to both series |
 
-| Use | Expected columns |
+### Weekly data and missing weeks
+
+**For weekly epidemiological data, specify `input = "weekly"` for both SPM fitting and forward prediction.** The default `"daily"` leaves gaps in the daily series unfilled. Keep wastewater observations on their sampling dates.
+
+1. Each row covers seven days including the reporting period end date. End dates must be separated by multiples of seven days.
+2. Missing rows and internal `NA` values are filled by linear interpolation between observed weekly values. The first and last weeks must have observed values.
+3. When end dates are 21 days apart, the two intervening weeks are filled first. **Each observed or interpolated weekly value is divided by seven.** Split multiweek totals into individual weeks before using these functions.
+
+The SPM converts these daily averages into a daily series using the selected method.
+
+| `method` | Daily conversion |
 | --- | --- |
-| Reported, onset, or infected cases | `date`, count |
-| Sentinel surveillance data | `date`, value per sentinel |
-| Wastewater data | `date`, virus concentration |
-| Regression data | `date`, positive value |
+| `"linear"` | Interpolate linearly between approximate week midpoints (default) |
+| `"constant"` | Repeat the daily average for seven days to preserve each weekly total |
+| `"linear_report"` | Interpolate linearly between week ending dates |
 
-Inputs used for log transformation must be positive. Missing values are removed or handled depending on the function.
+With either linear method, summing the daily values over a week may yield a different total from the original weekly value.
+
+## Function calls in onset reconstruction and SPM
+
+Each indented function is called by its parent. The two functions separated by a slash share the same calls. Base R and external package calls are omitted.
+
+```text
+generate_onset()
+  └─ find_me_from_sd()
+
+generate_onset_sentinel()
+  ├─ preprocess_sentinel()
+  └─ find_me_from_sd()
+
+paramEstimBySPM() / makeObjectiveSPM()
+  ├─ prepareSPM()
+  │    ├─ dailyDataWeekly()
+  │    │    ├─ preprocess_sentinel() (weekly input only)
+  │    │    └─ dayNumber()
+  │    └─ cleanData()
+  │         └─ dayNumber()
+  └─ evaluateSPM()
+
+virus_prediction_by_SPM()
+  ├─ dailyDataWeekly()
+  │    ├─ preprocess_sentinel() (weekly input only)
+  │    └─ dayNumber()
+  └─ dayNumber()
+
+infected_prediction_by_SPM()
+  └─ No calls to other functions in this file
+```
+
+For weekly input, fitting and forward prediction both use `dailyDataWeekly()` to fill missing weeks via `preprocess_sentinel()`. Inverse estimation takes the fitted parameters as arguments and uses the wastewater sampling dates directly.
 
 ## Functions
 
@@ -60,7 +105,6 @@ Numerically finds the shape and scale of a Weibull distribution from the mean (`
 - **Returns**: `c(shape, scale)`
 - **Used by**: `generate_onset()` and `generate_onset_sentinel()`
 
-<br>
 
 #### `generate_onset(reporteddata, xmu, xsd)`
 
@@ -70,38 +114,41 @@ Uses Monte Carlo back-projection with a Weibull reporting-delay distribution to 
 - `xmu`, `xsd`: mean and standard deviation of reporting delay
 - **Returns**: a data frame with `date` and estimated `onset`
 
-<br>
 
-#### `generate_onset_sentinel(sentineldata, xmu, xsd)`
+#### `preprocess_sentinel(sentineldata)`
 
-Temporarily scales sentinel values by 100 or 1,000, applies the same method as `generate_onset()`, and restores the original scale.
+Validates weekly data and fills missing weeks. Returns `start_date`, `end_date`, `reported`, and `imputed`. The flag `imputed = TRUE` identifies interpolated weeks.
 
-- `sentineldata`: two columns containing date and sentinel value
-- **Returns**: a data frame with `date` and estimated `onset`
+#### `generate_onset_sentinel(sentineldata, xmu, xsd, output = c("daily", "weekly", "both"))`
 
-<br>
+Preprocesses weekly reports, distributes each value evenly across seven days, and simulates onset dates using the mean `xmu` and standard deviation `xsd` of the reporting delay in days. Daily values are scaled by 100 or 1,000 for simulation and converted back. The `"daily"` and `"weekly"` options return `date` and `onset` by day or week ending date. The `"both"` option returns a list with `daily` and `weekly` data frames.
 
 ### 2. Time-series Processing and Interval Estimation
 
-#### `lerp_data(timeseries)`
+#### `dayNumber(d)`
 
-Converts weekly sentinel data to a daily series. It divides the second column by seven and linearly interpolates values between dates.
+Converts dates to days since 1970-01-01 and passes numeric day values through.
 
-- `timeseries`: two columns containing date and weekly value
-- **Returns**: a data frame with daily `date` and `value`
+#### `cleanData(data)`
 
-<br>
+Returns numeric `day` and `value` columns sorted by day after removing rows with nonfinite values.
+
+#### `dailyDataWeekly(data, method = "linear", input = c("daily", "weekly"))`
+
+Prepares `day` and `value` for the SPM using the weekly rules above. Daily input requires at least two distinct dates after filtering nonfinite values. Duplicate dates raise an error.
+
+#### `dailyData(data, method = "linear")`
+
+This standalone helper uses the actual interval since the preceding observation as the divisor from the second row onward when the median interval exceeds three days. The SPM uses `dailyDataWeekly()` instead.
 
 #### `calc_ts_CI(obs, pred, n_param = 3, conf_level = 0.95)`
 
-Calculates residual variance, effective sample size or effective sample size based on lag-1 autocorrelation, and confidence-interval (CI) and prediction-interval (PI) widths. Inputs are assumed to be on a log scale.
+Uses lag-1 residual autocorrelation to adjust the degrees of freedom for the t critical value. The confidence and prediction interval half-widths use the original sample size. Supply observations and predictions on the same log scale.
 
 - `obs`, `pred`: observed and predicted values of equal length
 - `n_param`: number of estimated parameters (default: 3)
 - `conf_level`: confidence level (default: 0.95)
 - **Returns**: a list including `ve`, `n_eff`, `rho1`, `ci_width`, and `pi_width`
-
-<br>
 
 #### `plot_result_cipi(dataframe, ci, pi)`
 
@@ -110,16 +157,12 @@ Adds CI and PI limits to predictions on a log scale.
 - `dataframe`: two columns containing date and predicted value
 - **Returns**: `date`, `predicted.log`, `CI_lower`, `CI_upper`, `PI_lower`, and `PI_upper`
 
-<br>
-
 #### `plot_result_cipi_nonlog(dataframe, ci, pi)`
 
 Converts base-10 log predictions and interval widths to the original scale for plotting.
 
 - `dataframe`: two columns containing date and base-10 log prediction
 - **Returns**: `date`, `predicted`, `CI_lower`, `CI_upper`, `PI_lower`, and `PI_upper`
-
-<br>
 
 #### `weekly_prediction(weeklyobserved, dailypredicted)`
 
@@ -128,8 +171,6 @@ Sums predicted daily cases over the seven days ending on each weekly observation
 - `weeklyobserved`: weekly observations with a `date` column
 - `dailypredicted`: daily predictions with `date` and `estimated_cases` columns
 - **Returns**: a data frame with `date` and `pred_sum`
-
-<br>
 
 ### 3. Regression and R-squared
 
@@ -141,15 +182,11 @@ Uses supplied regression coefficients `pa` (intercept) and `pb` (slope) to calcu
 - `R2_1 = 1 - SSE / SST`
 - `R2_2 = SSR / SST`
 
-<br>
-
 #### `Rsquared(observeddata, predicteddata)`
 
 Calculates SSE, SSR, SST, and two R-squared values from observed and predicted values. It returns an error when vector lengths differ or SST is zero.
 
 - **Returns**: `c(SSE, SSR, SST, R2_1, R2_2)`
-
-<br>
 
 ### 4. Linear Regression Model
 
@@ -159,8 +196,6 @@ Fits a simple linear model, `log10(y) ~ log10(x)`, to two series matched by date
 
 - **Returns**: `c(intercept, slope, t_value, n, x_mean, Sxx, residual_variance, SSE, SSR, SST, R2_1, R2_2)`
 
-<br>
-
 #### `epi.prediction_by_LM(xdata, pa, pb, tval, num.d, xmean, sxx, uv, rsq)`
 
 Uses the regression parameters and statistics returned by `param_estim_by_LM()` to calculate base-10 log predictions, 95% CIs, and 95% PIs for `xdata`.
@@ -168,82 +203,80 @@ Uses the regression parameters and statistics returned by `param_estim_by_LM()` 
 - **Returns**: a data frame with `date`, `xdata`, `prediction.y`, `ci.up`, `ci.lw`, `pi.up`, and `pi.lw`
 - Note: `rsq` is not used by the current implementation.
 
-<br>
+### 5. Shedding profile model (SPM)
 
-### 5. Shedding Profile Model
+#### `paramEstimBySPM(epidemicdata, sewagedata, sigma0 = 3, lambda_sigma = 0, mRange = c(-10, 30), sigmaRange = c(0.5001, 100), initial = c(m = 3, sigma = 3), input = c("daily", "weekly"), method = "linear")`
 
-#### `param_estim_by_SPM(epidemicdata, sewagedata)`
+Fits the model using wastewater observations on dates covered by the epidemiological series. The objective is the sum of squared errors (SSE) in log10 viral concentration plus `lambda_sigma * (sigma - sigma0)^2`. L-BFGS-B optimizes `m` and `sigma`, with `v` computed analytically for each candidate pair.
 
-Fits a forward model from epidemiological data (I) to wastewater virus concentration (V) using a Gaussian shedding profile. Weekly epidemiological data are interpolated to daily data when needed.
+- The default `lambda_sigma = 0` disables regularization. Positive values penalize deviations of `sigma` from `sigma0`.
+- `mRange` and `sigmaRange` define the search bounds. `initial` sets the starting values. The width `sigma` must exceed 0.5 days.
+- The function returns a list. Access its elements directly, for example with `fit$v`.
 
-- `epidemicdata`: two columns containing date and infected cases; weekly or daily data are accepted
-- `sewagedata`: two columns containing date and virus concentration
-- **Returns**: a list with two elements
-  - `params`: `v`, `m`, `sigma`, `ci_width`, `pi_width`, and `R2`
-  - `predicted`: daily predictions for the fitting period with `date` and `pred.virus`
+| Elements | Meaning |
+| --- | --- |
+| `v`, `a`, `m`, `sigma` | Peak height, `log10(v)`, peak time offset in days, and width in days |
+| `SSE`, `Penalty`, `Objective`, `R2` | Residual sum of squares, penalty, their sum, and R² calculated from SSE alone |
+| `ObservedDates`, `ObservedLogV`, `PredictedLogV` | Sampling dates used in fitting and corresponding observed and fitted log10 concentrations |
+| `sigma0`, `lambda_sigma`, `convergence` | Regularization target and weight, and optimizer status (0 indicates success) |
 
-<br>
+To obtain interval half-widths, call `calc_ts_CI(fit$ObservedLogV, fit$PredictedLogV)` separately when observations outnumber fitted parameters and residual autocorrelation is defined.
 
-#### `virus_prediction_by_SPM(epidemicdata, v, m, sigma)`
+#### `virus_prediction_by_SPM(epidemicdata, v, m, sigma, input = c("daily", "weekly"), method = "linear")`
 
-Predicts daily wastewater virus concentrations from infected cases with specified shedding-profile parameters. Predictions are returned on the base-10 log scale.
-
-- `v`: magnitude of the shedding profile
-- `m`: time shift of the shedding peak
-- `sigma`: width of the shedding profile
-- **Returns**: a data frame with `date` and `pred.virus`
-
-<br>
+Predicts viral concentrations from the epidemiological series. Use the same `input` and `method` as for fitting. Returns `date` and `pred.virus` on the log10 scale. Use `10^virus_pred$pred.virus` to recover concentrations in the original units.
 
 #### `infected_prediction_by_SPM(sewagedata, est_v, est_m, est_sigma, lambda = 10^2)`
 
-Estimates infected cases (I) from wastewater virus concentrations (V). It minimizes log-scale reconstruction error and a second-difference penalty on the log case series. Estimated case counts are always positive and are multiplied by a symptomatic fraction of `2/3` before return.
+Estimates daily infection counts from the `date` and `virus` columns. Increasing `lambda` penalizes second differences of log10 infection counts more strongly and smooths the series. This setting is independent of `lambda_sigma`, which controls the shedding profile width penalty.
 
-- `sewagedata`: wastewater data with `date` and `virus` columns
-- `est_v`, `est_m`, `est_sigma`: shedding-profile parameters estimated by `param_estim_by_SPM()`
-- `lambda`: smoothing penalty for the log case series (default: `10^2`). Larger values produce smoother estimates.
-- **Returns**: a list with two elements
-  - `resI`: a data frame with `date` and `estimated_cases`
-  - `resV`: a numeric vector of wastewater virus concentrations reconstructed from the estimated cases
+- `resI` — Data frame with `date` and `estimated_cases`. The estimates include the symptomatic fraction of `2/3`.
+- `resV` — Vector of reconstructed concentrations on the original scale, in sampling date order after removing missing observations.
 
-## Basic Example
+#### SPM helper functions
 
-The following example predicts wastewater virus concentration from epidemiological data, then estimates infected cases from wastewater data.
+- `prepareSPM(epidemicdata, sewagedata, input = c("daily", "weekly"), method = "linear")` — Prepares positive incidence values, sampling dates, log10 concentrations, and a matrix of date differences.
+- `evaluateSPM(m, sigma, data, sigma0 = 3, lambda_sigma = 0, pI = 2/3)` — Uses the output of `prepareSPM()` to compute fitted values and the objective at a given parameter pair.
+- `makeObjectiveSPM(epidemicdata, sewagedata, sigma0 = 3, lambda_sigma = 0, input = c("daily", "weekly"), method = "linear")` — Returns a function of `m` and `sigma` that evaluates the objective.
+
+## Basic example
+
+After completing [Requirements](#requirements), prepare your own weekly `epidemicdata` (`date`, `infected`) and wastewater measurements `sewagedata` (`date`, `virus`). This example uses `"constant"` to preserve weekly totals. For daily epidemiological data, set `frequency` to `"daily"`.
 
 ```r
-source("EpiPredFunctions20260819.R")
+frequency <- "weekly"
+method <- "constant"
 
-# epidemicdata: date, infected
-# sewagedata:   date, virus
-fit <- param_estim_by_SPM(epidemicdata, sewagedata)
+# Check for missing weeks in weekly input
+if (frequency == "weekly") {
+  weeks <- preprocess_sentinel(epidemicdata)
+  print(subset(weeks, imputed))
+}
 
-# Forward prediction of virus concentration
+# Fit the shedding profile
+fit <- paramEstimBySPM(
+  epidemicdata, sewagedata, input = frequency, method = method
+)
+stopifnot(fit$convergence == 0)
+
+# Predict daily log10 viral concentrations
 virus_pred <- virus_prediction_by_SPM(
-  epidemicdata,
-  v = fit$params$v,
-  m = fit$params$m,
-  sigma = fit$params$sigma
+  epidemicdata, v = fit$v, m = fit$m, sigma = fit$sigma,
+  input = frequency, method = method
 )
 
-# Backward estimation of infected cases
+# Estimate daily infection counts from wastewater measurements
 infected_fit <- infected_prediction_by_SPM(
-  sewagedata,
-  est_v = fit$params$v,
-  est_m = fit$params$m,
-  est_sigma = fit$params$sigma
+  sewagedata, est_v = fit$v, est_m = fit$m, est_sigma = fit$sigma
 )
-
-# Estimated infected cases
 infected_pred <- infected_fit$resI
+head(infected_pred)
 ```
 
 ## Notes
 
-- Results from `generate_onset()` and `generate_onset_sentinel()` vary because they use Monte Carlo simulation. Use `set.seed()` before running them when reproducible results are needed.
-- Some functions rename columns internally. Check column order and date types before use.
-- Interpret CIs, PIs, and R-squared values on the scale used by each function.
-- This code is intended for research and analysis. Check data quality, model assumptions, and external validity before using results for epidemiological interpretation or operations.
+Call `set.seed()` before onset reconstruction for reproducibility. For long gaps, inspect `imputed` and assess how interpolation choices affect the estimates. The statistic `fit$R2` measures fit to the observations used for estimation. Evaluate forecasting accuracy on a separate period.
 
 ## License
 
-This source code is released under the [MIT License](LICENSE). See `LICENSE` for details.
+[MIT License](LICENSE)

@@ -1,6 +1,6 @@
 [![MIT License](https://custom-icon-badges.herokuapp.com/badge/license-MIT-8BB80A.svg?logo=law&logoColor=white)](LICENSE)
 [![R](https://custom-icon-badges.herokuapp.com/badge/R-198CE7.svg?logo=R&logoColor=white)]()
-[![COVIVIS](https://img.shields.io/badge/COVIVIS-v2.0-CCCCCC?link=https%3A%2F%2Fcovivis.soken.ac.jp%2F)](https://covivis.soken.ac.jp/)
+[![COVIVIS](https://img.shields.io/badge/COVIVIS-v2.0.0-CCCCCC?link=https%3A%2F%2Fcovivis.soken.ac.jp%2F)](https://covivis.soken.ac.jp/)
 
 # COVIVIS: 疫学データと下水ウイルス量の解析関数
 
@@ -8,50 +8,91 @@
   <img src="COVIVIS_logo.png" alt="COVIVIS_logo" width="640">
 </p>
 
+[English](README_en.md) · [基本的な利用例](#基本的な利用例)
 
-`EpiPredFunctions20260819.R` は、感染症サーベイランスにおける発症日推定、疫学データと下水中ウイルス濃度の対応づけ、および予測精度の評価に用いるR関数集です。
-
-主に、報告遅延を考慮した発症日数の復元、回帰モデル、排出（shedding）プロファイルモデルを提供します。
+[Version 2 · COVIVIS_R_Functions_20261202.R](COVIVIS_R_functions_v2_20261210/COVIVIS_R_Functions_20261202.R) は、報告遅延を考慮した発症日の復元、線形回帰、排出プロファイルモデル（SPM）による下水中ウイルス濃度の予測と感染者数の逆推定に使うR関数集です。
 
 ## 旧バージョン
 
-[Version 1（2025年10月6日）](./COVIVIS_R_functions_v1_20251006/) のフォルダに、旧版のRスクリプトと利用方法をまとめたREADMEがあります。
-
-
-
+[Version 1（2025年10月6日）](./COVIVIS_R_functions_v1_20251006/) に旧版のRスクリプトとREADMEがあります。
 
 ## 前提条件
 
-Rで次のパッケージを利用します。
+このREADMEがあるリポジトリ直下を作業ディレクトリにします。未導入のパッケージは初回にインストールしてください。
 
 ```r
-install.packages(c("dplyr", "magrittr", "nleqslv", "nloptr", "nnls"))
-
+# install.packages(c("dplyr", "magrittr", "nleqslv", "nloptr"))
 library(dplyr)
 library(magrittr)
 library(nleqslv)
 library(nloptr)
-library(nnls)
+source("COVIVIS_R_functions_v2_20261210/COVIVIS_R_Functions_20261202.R")
 ```
 
-関数を読み込むには、Rコンソールまたはスクリプトで次を実行します。
-
-```r
-source("EpiPredFunctions20260819.R")
-```
+発症日復元には `nleqslv`、日別報告数を扱う `generate_onset()` にはさらに `dplyr` と `magrittr` を使います。SPMの逆推定には `nloptr` が必要です。
 
 ## データ形式
 
-多くの関数は、先頭列が `Date` 型の日付、2列目が数値の `data.frame` を入力として想定します。関数内で列名を付け替えるものがあるため、基本的には日付列を1列目、値の列を2列目に置いてください。
+日付順に並んだ2列の `data.frame` を用意します。1列目は `Date` 型の `date`、2列目は元の尺度の数値とし、日付の重複を避けます。
 
-| 用途 | 想定する列 |
+| 引数 | 2列目 | 日付 |
+| --- | --- | --- |
+| `reporteddata` | 非負整数の報告件数 | 報告日 |
+| `sentineldata` | 週の定点当たり報告数（小数可） | 集計終了日 |
+| `epidemicdata` | 非負の感染者数や発症数 | 日付または週の集計終了日 |
+| `sewagedata` | 正のウイルス濃度（列名 `virus`） | 採水日 |
+| `xdata`, `ydata` | 回帰に使う正の値 | 両系列の共通日 |
+
+### 週次データと欠測週
+
+**週次の疫学データをSPMに渡すときは、推定と順方向予測の両方で `input = "weekly"` を指定します。** 既定の `"daily"` では欠測日を補いません。下水データは採水日ごとのまま使います。
+
+1. 各行は集計終了日を含む直近7日間の値です。終了日の間隔は7の倍数とします。
+2. 観測の間で行が抜けた週や値が `NA` の週は、前後の週次値から線形補間します。最初と最後の週には観測値が必要です。
+3. 終了日が21日離れていれば、間の2週を補ってから、観測週も補間週も**各週の値を7で割ります**。複数週の累計値は事前に週別に分けてください。
+
+SPMではこの日平均を次の方法で日別の値に変換します。
+
+| `method` | 日次への変換 |
 | --- | --- |
-| 報告数・発症数・感染者数 | `date`, 件数 |
-| 定点データ | `date`, 定点当たりの値 |
-| 下水データ | `date`, ウイルス濃度 |
-| 回帰用データ | `date`, 正の数値 |
+| `"linear"` | 各週の中央付近を基準に線形補間（既定） |
+| `"constant"` | 同じ日平均を7日間に配分し、週合計を維持 |
+| `"linear_report"` | 集計終了日を基準に線形補間 |
 
-対数変換を行う関数では、入力値は正である必要があります。欠測値は関数によって除外または処理されます。
+2種類の線形補間では、日別の値を週ごとに再集計しても元の週合計と一致しないことがあります。
+
+## 発症日復元とSPMの関数呼び出し図
+
+一段下の関数は、上の親関数が内部で呼び出します。スラッシュで並べた2つの関数は、同じ関数群を呼び出します。R標準関数と外部パッケージは省略しています。
+
+```text
+generate_onset()
+  └─ find_me_from_sd()
+
+generate_onset_sentinel()
+  ├─ preprocess_sentinel()
+  └─ find_me_from_sd()
+
+paramEstimBySPM() / makeObjectiveSPM()
+  ├─ prepareSPM()
+  │    ├─ dailyDataWeekly()
+  │    │    ├─ preprocess_sentinel() 〔週次入力時〕
+  │    │    └─ dayNumber()
+  │    └─ cleanData()
+  │         └─ dayNumber()
+  └─ evaluateSPM()
+
+virus_prediction_by_SPM()
+  ├─ dailyDataWeekly()
+  │    ├─ preprocess_sentinel() 〔週次入力時〕
+  │    └─ dayNumber()
+  └─ dayNumber()
+
+infected_prediction_by_SPM()
+  └─ 同ファイル内の他の関数は呼ばない
+```
+
+週次入力では、パラメータ推定と順方向予測のどちらも `dailyDataWeekly()` 内で `preprocess_sentinel()` を呼び、欠測週を補います。逆推定は推定済みのパラメータを引数で受け取り、下水の採水日をそのまま使います。
 
 ## 関数一覧
 
@@ -64,7 +105,6 @@ source("EpiPredFunctions20260819.R")
 - **戻り値**: `c(shape, scale)`
 - **使用先**: `generate_onset()`、`generate_onset_sentinel()`
 
-<br>
 
 #### `generate_onset(reporteddata, xmu, xsd)`
 
@@ -74,38 +114,41 @@ source("EpiPredFunctions20260819.R")
 - `xmu`, `xsd`: 報告遅延日数の平均と標準偏差
 - **戻り値**: `date` と `onset`（推定発症数）のデータフレーム
 
-<br>
 
-#### `generate_onset_sentinel(sentineldata, xmu, xsd)`
+#### `preprocess_sentinel(sentineldata)`
 
-定点サーベイランスの値を一時的に100倍または1000倍して整数的に扱い、`generate_onset()` と同様の方法で発症日別の推定値を返します。計算後に元のスケールへ戻します。
+週次データを検証し、欠測週を補います。戻り値は `start_date`, `end_date`, `reported`, `imputed` の4列です。補間した週は `imputed = TRUE` です。
 
-- `sentineldata`: 日付と定点値の2列からなるデータ
-- **戻り値**: `date` と `onset` のデータフレーム
+#### `generate_onset_sentinel(sentineldata, xmu, xsd, output = c("daily", "weekly", "both"))`
 
-<br>
+週次報告数を前処理して7日間に均等配分し、報告遅延の平均 `xmu` と標準偏差 `xsd`（日）から発症日をシミュレートします。日別値を100倍または1,000倍して処理し、元の単位に戻します。`"daily"` は日別、`"weekly"` は週の終了日別の `date`, `onset` を返します。`"both"` は両方を `daily`, `weekly` に格納したリストを返します。
 
 ### 2. 時系列データの整形・区間推定
 
-#### `lerp_data(timeseries)`
+#### `dayNumber(d)`
 
-週次の定点データを日次系列へ変換します。2列目の値を7で割り、日付の間を線形補間します。
+日付を1970年1月1日からの日数に変換します。数値はそのまま使います。
 
-- `timeseries`: 日付と週次値の2列からなるデータ
-- **戻り値**: 日付ごとの `date`, `value` を持つデータフレーム
+#### `cleanData(data)`
 
-<br>
+日付と値を数値化し、非有限値を含む行を除いて日付順に並べた `day`, `value` を返します。
+
+#### `dailyDataWeekly(data, method = "linear", input = c("daily", "weekly"))`
+
+SPMで使用する日次変換です。上記の週次処理を行い、`day`, `value` を返します。日次入力では非有限値を除外し、重複のない2日以上の値が必要です。
+
+#### `dailyData(data, method = "linear")`
+
+独立した補助関数です。観測間隔の中央値が3日を超えると、2行目以降の値を直前の観測からの実日数で割ります。欠測週を補って7で割るSPMの週次処理とは異なります。
 
 #### `calc_ts_CI(obs, pred, n_param = 3, conf_level = 0.95)`
 
-観測値と予測値の残差から、残差分散、元の標本サイズまたはラグ1自己相関に基づく有効標本サイズ、信頼区間（CI）と予測区間（PI）の幅を算出します。対数スケールのデータを想定しています。
+残差のラグ1自己相関から有効標本サイズを求め、t臨界値の自由度を調整します。信頼区間と予測区間の半幅の計算には元の標本サイズを使います。観測値と予測値は同じ対数尺度で渡してください。
 
 - `obs`, `pred`: 同じ長さの観測値と予測値
 - `n_param`: 推定したパラメータ数（既定値: 3）
 - `conf_level`: 信頼水準（既定値: 0.95）
 - **戻り値**: `ve`, `n_eff`, `rho1`, `ci_width`, `pi_width` などを含むリスト
-
-<br>
 
 #### `plot_result_cipi(dataframe, ci, pi)`
 
@@ -114,16 +157,12 @@ source("EpiPredFunctions20260819.R")
 - `dataframe`: 日付と予測値の2列からなるデータ
 - **戻り値**: `date`, `predicted.log`, `CI_lower`, `CI_upper`, `PI_lower`, `PI_upper`
 
-<br>
-
 #### `plot_result_cipi_nonlog(dataframe, ci, pi)`
 
 対数10スケールの予測値と区間幅を、元のスケールへ変換して可視化用データを作成します。
 
 - `dataframe`: 日付と対数10予測値の2列からなるデータ
 - **戻り値**: `date`, `predicted`, `CI_lower`, `CI_upper`, `PI_lower`, `PI_upper`
-
-<br>
 
 #### `weekly_prediction(weeklyobserved, dailypredicted)`
 
@@ -132,8 +171,6 @@ source("EpiPredFunctions20260819.R")
 - `weeklyobserved`: `date` 列を含む週次観測データ
 - `dailypredicted`: `date`, `estimated_cases` 列を含む日次予測データ
 - **戻り値**: `date`, `pred_sum` を持つデータフレーム
-
-<br>
 
 ### 3. 回帰と決定係数
 
@@ -145,15 +182,11 @@ source("EpiPredFunctions20260819.R")
 - `R2_1 = 1 - SSE / SST`
 - `R2_2 = SSR / SST`
 
-<br>
-
 #### `Rsquared(observeddata, predicteddata)`
 
 観測値と予測値から、SSE、SSR、SSTおよび2種類の決定係数を計算します。入力ベクトルの長さが異なる場合、またはSSTが0の場合はエラーになります。
 
 - **戻り値**: `c(SSE, SSR, SST, R2_1, R2_2)`
-
-<br>
 
 ### 4. 線形回帰モデル
 
@@ -163,8 +196,6 @@ source("EpiPredFunctions20260819.R")
 
 - **戻り値**: `c(intercept, slope, t_value, n, x_mean, Sxx, residual_variance, SSE, SSR, SST, R2_1, R2_2)`
 
-<br>
-
 #### `epi.prediction_by_LM(xdata, pa, pb, tval, num.d, xmean, sxx, uv, rsq)`
 
 `param_estim_by_LM()` が返す回帰パラメータと統計量を使い、`xdata` に対する対数10スケールの予測値、95%信頼区間、95%予測区間を計算します。
@@ -172,82 +203,80 @@ source("EpiPredFunctions20260819.R")
 - **戻り値**: `date`, `xdata`, `prediction.y`, `ci.up`, `ci.lw`, `pi.up`, `pi.lw` のデータフレーム
 - 注: 現在の実装では引数 `rsq` は計算に使用されません。
 
-<br>
+### 5. 排出プロファイルモデル (SPM)
 
-### 5. Shedding profileモデル
+#### `paramEstimBySPM(epidemicdata, sewagedata, sigma0 = 3, lambda_sigma = 0, mRange = c(-10, 30), sigmaRange = c(0.5001, 100), initial = c(m = 3, sigma = 3), input = c("daily", "weekly"), method = "linear")`
 
-#### `param_estim_by_SPM(epidemicdata, sewagedata)`
+疫学データと採水日が一致する観測を使い、常用対数尺度のウイルス濃度の残差平方和（SSE）と `lambda_sigma * (sigma - sigma0)^2` の和を最小化します。`m` と `sigma` をL-BFGS-B法で最適化し、`v` は各候補に対して解析的に求めます。
 
-ガウス型の排出プロファイルを用い、疫学データ（I）から下水ウイルス量（V）を予測する順方向モデルのパラメータを推定します。週次の疫学データは必要に応じて日次へ補間されます。
+- `lambda_sigma = 0` では正則化しません。正の値を指定すると、`sigma` が基準値 `sigma0` から離れるほどペナルティが増えます。
+- `mRange`, `sigmaRange` は探索範囲、`initial` は初期値です。`sigma` は0.5日より大きくする必要があります。
+- 戻り値はリストです。以下の値は `fit$v` のように直接参照できます。
 
-- `epidemicdata`: 日付と感染者数の2列からなるデータ。週次・日次のどちらにも対応します。
-- `sewagedata`: 日付とウイルス濃度の2列からなるデータ
-- **戻り値**: 次の2要素を持つリスト
-  - `params`: `v`, `m`, `sigma`, `ci_width`, `pi_width`, `R2`
-  - `predicted`: `date`, `pred.virus` を持つ推定期間の日次予測値
+| 要素 | 内容 |
+| --- | --- |
+| `v`, `a`, `m`, `sigma` | 排出ピークの高さ、`log10(v)`、ピークの時間差（日）、幅（日） |
+| `SSE`, `Penalty`, `Objective`, `R2` | 残差平方和、正則化項、両者の和、正則化項を含めずに算出した決定係数 |
+| `ObservedDates`, `ObservedLogV`, `PredictedLogV` | 推定に使用した採水日と、その日の観測・予測濃度（常用対数） |
+| `sigma0`, `lambda_sigma`, `convergence` | 正則化の基準値と強さ、最適化の終了コード（0は正常終了） |
 
-<br>
+区間の半幅は別途 `calc_ts_CI(fit$ObservedLogV, fit$PredictedLogV)` で計算できます。観測数が推定パラメータ数を上回り、残差の自己相関を計算できる場合に使用してください。
 
-#### `virus_prediction_by_SPM(epidemicdata, v, m, sigma)`
+#### `virus_prediction_by_SPM(epidemicdata, v, m, sigma, input = c("daily", "weekly"), method = "linear")`
 
-指定済みの排出プロファイルパラメータで、感染者数から日次の下水ウイルス量を順方向に予測します。返される予測値は対数10スケールです。
-
-- `v`: 排出プロファイルの大きさ
-- `m`: 排出ピークの時間的ずれ
-- `sigma`: 排出プロファイルの幅
-- **戻り値**: `date`, `pred.virus` のデータフレーム
-
-<br>
+疫学データからウイルス濃度を予測します。推定時と同じ `input` と `method` を指定します。戻り値は `date` と `pred.virus`（常用対数）です。元の尺度には `10^virus_pred$pred.virus` で戻せます。
 
 #### `infected_prediction_by_SPM(sewagedata, est_v, est_m, est_sigma, lambda = 10^2)`
 
-下水ウイルス量（V）から感染者数（I）を逆方向に推定します。排出プロファイルから設計行列を作り、対数スケールの下水ウイルス量の再現誤差と、対数スケールの感染者数系列に対する2階差分ペナルティを最小化します。感染者数は常に正となるよう推定され、返却時に有症率 `2/3` が掛けられます。
+`date`, `virus` 列を持つ下水データから日別感染者数を逆推定します。常用対数尺度の感染者数の2階差分に対する `lambda` を大きくすると、推定系列が滑らかになります。これは排出曲線の幅に対する `lambda_sigma` とは別の設定です。
 
-- `sewagedata`: `date`, `virus` 列を持つ下水データ
-- `est_v`, `est_m`, `est_sigma`: `param_estim_by_SPM()` で得られる排出プロファイルパラメータ
-- `lambda`: 対数感染者数系列の滑らかさを制御するペナルティ係数（既定値: `10^2`）。大きいほど推定系列は滑らかになります。
-- **戻り値**: 次の2要素を持つリスト
-  - `resI`: `date`, `estimated_cases` を持つ推定感染者数のデータフレーム
-  - `resV`: 推定感染者数から再構成した下水ウイルス量の数値ベクトル
+- `resI` — `date` と `estimated_cases` のデータフレーム。推定値には有症率 `2/3` が掛けられています。
+- `resV` — 欠測を除いた採水日順の再構成濃度（元の尺度）の数値ベクトル。
+
+#### SPMの補助関数
+
+- `prepareSPM(epidemicdata, sewagedata, input = c("daily", "weekly"), method = "linear")` — 正の感染者数、採水日、対数濃度、日付差の行列を準備します。
+- `evaluateSPM(m, sigma, data, sigma0 = 3, lambda_sigma = 0, pI = 2/3)` — `prepareSPM()` の結果を使い、指定したパラメータで予測値と目的関数値を計算します。
+- `makeObjectiveSPM(epidemicdata, sewagedata, sigma0 = 3, lambda_sigma = 0, input = c("daily", "weekly"), method = "linear")` — `m` と `sigma` を受け取って目的関数値を返す関数を作成します。
 
 ## 基本的な利用例
 
-以下は、疫学データから下水ウイルス量を予測し、逆に下水データから感染者数を推定する流れの例です。
+「前提条件」を実行後、手元の週次疫学データ `epidemicdata`（`date`, `infected`）と採水日別の `sewagedata`（`date`, `virus`）を用意します。ここでは各週の合計を保つため `"constant"` を使います。日次の疫学データを使う場合は `frequency` を `"daily"` に変更します。
 
 ```r
-source("EpiPredFunctions20260819.R")
+frequency <- "weekly"
+method <- "constant"
 
-# epidemicdata: date, infected
-# sewagedata:   date, virus
-fit <- param_estim_by_SPM(epidemicdata, sewagedata)
+# 欠測週の確認（週次入力のみ）
+if (frequency == "weekly") {
+  weeks <- preprocess_sentinel(epidemicdata)
+  print(subset(weeks, imputed))
+}
 
-# 推定済みパラメータでウイルス量を順方向予測
+# 排出プロファイルの推定
+fit <- paramEstimBySPM(
+  epidemicdata, sewagedata, input = frequency, method = method
+)
+stopifnot(fit$convergence == 0)
+
+# 日別ウイルス濃度の予測（常用対数）
 virus_pred <- virus_prediction_by_SPM(
-  epidemicdata,
-  v = fit$params$v,
-  m = fit$params$m,
-  sigma = fit$params$sigma
+  epidemicdata, v = fit$v, m = fit$m, sigma = fit$sigma,
+  input = frequency, method = method
 )
 
-# 下水ウイルス量から感染者数を逆方向推定
+# 採水日の濃度から日別感染者数を逆推定
 infected_fit <- infected_prediction_by_SPM(
-  sewagedata,
-  est_v = fit$params$v,
-  est_m = fit$params$m,
-  est_sigma = fit$params$sigma
+  sewagedata, est_v = fit$v, est_m = fit$m, est_sigma = fit$sigma
 )
-
-# 推定感染者数
 infected_pred <- infected_fit$resI
+head(infected_pred)
 ```
 
 ## 注意事項
 
-- モンテカルロ法を使う発症日推定（`generate_onset()`、`generate_onset_sentinel()`）の結果には乱数によるばらつきがあります。再現可能な結果が必要な場合は、実行前に `set.seed()` を指定してください。
-- 関数内で列名を変更するものがあります。入力データの列順と日付型を事前に確認してください。
-- CI・PIおよび決定係数は、各関数で用いる対数スケール／元スケールに合わせて解釈してください。
-- 本コードは研究・解析用途の関数集です。推定結果の疫学的解釈や実運用への利用は、対象データの品質、仮定、外部妥当性を確認したうえで行ってください。
+発症日復元の再現には実行前に `set.seed()` を指定します。欠測期間が長い場合は `imputed` で補間範囲を確認し、補間方法によって推定結果がどの程度変わるか検討してください。`fit$R2` は推定に使用したデータへの当てはまりを示します。将来の予測精度は別の期間で評価してください。
 
 ## ライセンス
 
-本ソースコードは [MIT License](LICENSE) のもとで公開されています。詳細は `LICENSE` ファイルを参照してください。
+[MIT License](LICENSE)
